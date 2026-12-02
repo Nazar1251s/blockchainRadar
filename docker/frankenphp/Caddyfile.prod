@@ -1,0 +1,38 @@
+{
+	auto_https off
+	admin off
+	frankenphp {
+		{$FRANKENPHP_CONFIG}
+	}
+}
+
+:8080 {
+	encode zstd gzip
+
+	log {
+		output stdout
+	}
+
+	# Symfony
+	@backend path /api /api/* /bundles/*
+	handle @backend {
+		root * /app/back/public
+		php_server
+	}
+
+	# Файли з хешем у назві: без fallback на SPA, відсутній файл — чесний 404
+	handle /assets/* {
+		root * /app/front/dist
+		@exists file
+		header @exists Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Vue SPA
+	handle {
+		root * /app/front/dist
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

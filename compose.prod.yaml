@@ -1,0 +1,114 @@
+# Запуск: docker compose --env-file .env.docker -f compose.prod.yaml up -d --build
+# TLS термінує зовнішній проксі; стек слухає лише HTTP.
+name: blockchainradar-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+x-app: &app
+  image: blockchainradar-app:prod
+  # Образ збирає сервіс init (одна збірка на тег)
+  pull_policy: never
+  environment:
+    APP_ENV: prod
+    APP_DEBUG: "0"
+    APP_SECRET: ${APP_SECRET:?вкажи APP_SECRET у .env.docker}
+    DEFAULT_URI: ${DEFAULT_URI:?вкажи DEFAULT_URI у .env.docker}
+    CORS_ALLOW_ORIGIN: ${CORS_ALLOW_ORIGIN:?вкажи CORS_ALLOW_ORIGIN у .env.docker}
+    JWT_PASSPHRASE: ${JWT_PASSPHRASE:?вкажи JWT_PASSPHRASE у .env.docker}
+    DATABASE_URL: postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:?вкажи POSTGRES_PASSWORD у .env.docker}@database:5432/${POSTGRES_DB:-app}?serverVersion=16&charset=utf8
+    SYMFONY_TRUSTED_PROXIES: private_ranges
+    IP_WHITELIST_ENABLED: ${IP_WHITELIST_ENABLED:-true}
+    SYMFONY_TRUSTED_HEADERS: x-forwarded-for,x-forwarded-host,x-forwarded-proto,x-forwarded-port
+    CRYPTO_APIS_TOKEN: ${CRYPTO_APIS_TOKEN:-}
+    CRYPTO_APIS_API_VERSION: ${CRYPTO_APIS_API_VERSION:-2}
+    CRYPTO_APIS_NETWORK: ${CRYPTO_APIS_NETWORK:-mainnet}
+    CRYPTO_APIS_CALLBACK_SECRET: ${CRYPTO_APIS_CALLBACK_SECRET:-}
+    OLLAMA_URL: ${OLLAMA_URL:-}
+    OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma4:e4b}
+  volumes:
+    - jwt_keys:/app/back/config/jwt
+    - app_share:/app/back/var/share
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging: *logging
+
+services:
+  init:
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/frankenphp/Dockerfile
+      target: prod
+    command:
+      - sh
+      - -ec
+      - |
+        php bin/console lexik:jwt:generate-keypair --skip-if-exists
+        chmod 600 config/jwt/private.pem
+        php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration
+        php bin/console app:chains:sync
+    healthcheck:
+      disable: true
+    depends_on:
+      database:
+        condition: service_healthy
+
+  app:
+    <<: *app
+    restart: unless-stopped
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8081}:8080"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  # Розклад пошуку транзакцій (src/Scheduler/TransactionsSchedule.php); щогодини перезапускається
+  worker:
+    <<: *app
+    command: ["php", "bin/console", "messenger:consume", "scheduler_transactions", "--time-limit=3600", "--memory-limit=256M"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  # Нові транзакції з mempool через ws.blockchain.info
+  socket:
+    <<: *app
+    command: ["php", "bin/console", "app:blockchain:socket", "--time-limit=3600"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  database:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?вкажи POSTGRES_PASSWORD у .env.docker}
+    volumes:
+      - database_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+
+volumes:
+  database_data:
+  jwt_keys:
+  app_share:

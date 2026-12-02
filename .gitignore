@@ -1,0 +1,4 @@
+.idea
+
+# Секрети для прода (див. .env.docker.example)
+.env.docker

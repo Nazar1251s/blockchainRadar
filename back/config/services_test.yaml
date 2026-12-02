@@ -1,0 +1,5 @@
+services:
+    # Без мережі й оплати: тести керують фейком через контейнер
+    App\Ai\TextGenerator:
+        class: App\Tests\Support\FakeTextGenerator
+        public: true

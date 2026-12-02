@@ -1,0 +1,25 @@
+{
+	auto_https off
+	admin off
+	frankenphp {
+		{$FRANKENPHP_CONFIG}
+	}
+}
+
+:8080 {
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# Symfony
+	@backend path /api /api/* /bundles/* /_profiler /_profiler/* /_wdt/* /_error/*
+	handle @backend {
+		root * /app/back/public
+		php_server
+	}
+
+	# Решта — Vite dev server (разом із WebSocket для HMR)
+	handle {
+		reverse_proxy front:5173
+	}
+}

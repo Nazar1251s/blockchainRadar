@@ -1,0 +1,15 @@
+.git
+.idea
+.vscode
+**/node_modules
+**/vendor
+back/var
+back/public/bundles
+back/config/jwt
+back/.env.dev
+front/dist
+front/coverage
+**/.env.local
+**/.env.local.php
+**/.env.*.local
+.env.docker

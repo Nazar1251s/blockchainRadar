@@ -1,0 +1,115 @@
+# Запуск: docker compose -f compose.dev.yaml up -d --build
+# Сайт:   http://localhost:8080   API: http://localhost:8080/api
+name: blockchainradar-dev
+
+x-app: &app
+  image: blockchainradar-app:dev
+  # Образ збирає сервіс init (одна збірка на тег)
+  pull_policy: never
+  environment:
+    APP_ENV: dev
+    DEFAULT_URI: http://localhost:${HTTP_PORT:-8080}
+    DATABASE_URL: postgresql://app:app@database:5432/app?serverVersion=16&charset=utf8
+    # Ollama на хості для AI-пояснень; порожнє значення вимикає їх
+    OLLAMA_URL: ${OLLAMA_URL-http://host.docker.internal:11434}
+  # На Linux без Docker Desktop host.docker.internal сам не з'являється
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  volumes:
+    - ./back:/app/back
+    # Окремий том, щоб кеш контейнера не змішувався з кешем хоста
+    - app_var:/app/back/var
+
+services:
+  init:
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/frankenphp/Dockerfile
+      target: dev
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    command:
+      - sh
+      - -ec
+      - |
+        composer install --no-interaction --no-progress
+        php bin/console lexik:jwt:generate-keypair --skip-if-exists
+        chmod 600 config/jwt/private.pem
+        php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration
+        php bin/console app:chains:sync
+    healthcheck:
+      disable: true
+    depends_on:
+      database:
+        condition: service_healthy
+
+  app:
+    <<: *app
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-8080}:8080"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      front:
+        condition: service_started
+
+  # Розклад пошуку транзакцій (src/Scheduler/TransactionsSchedule.php); щогодини перезапускається
+  worker:
+    <<: *app
+    command: ["php", "bin/console", "messenger:consume", "scheduler_transactions", "--time-limit=3600", "-v"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  # Нові транзакції з mempool через ws.blockchain.info
+  socket:
+    <<: *app
+    command: ["php", "bin/console", "app:blockchain:socket", "--time-limit=3600"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  front:
+    # slim (glibc), а не alpine: node_modules спільні з хостом
+    image: node:24-slim
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /app/front
+    environment:
+      HOME: /tmp
+    command:
+      - sh
+      - -ec
+      - |
+        [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund
+        exec npm run dev -- --host 0.0.0.0
+    init: true
+    volumes:
+      - ./front:/app/front
+
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    volumes:
+      - database_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  app_var:
+  database_data:
